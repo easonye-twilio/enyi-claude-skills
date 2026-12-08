@@ -19,14 +19,25 @@ A manifest file at `~/.claude/manifests/<repo-name>/<slug>.md` whose buckets are
 mutually consistent: every ticket appears in exactly one bucket, every declared
 dependency points at a bucket defined earlier in the file, and every bucket's
 acceptance and validation are numbered checks that can fail — each a command or
-observation with an expected result. Nothing is implemented. The turn ends with the
-manifest path and an explicit approval ask.
+observation with an expected result. Nothing is implemented.
+
+The turn also produces a **cold plan-check sidecar** at
+`~/.claude/manifests/<repo-name>/plancheck/<slug>.md`: an independent reviewer reads the
+written manifest for semantic defects (step 5b), and every finding gets a recorded fate
+(`fixed` or `disputed`) before the gate. The turn ends with the manifest path, the
+sidecar path, and an explicit approval ask — and step 6 **cannot ask until no finding is
+fate-less**.
 
 ## Mode
 
 Run in **auto mode**, not plan mode — the manifest is a written artifact and plan
 mode blocks writes until exit. Safety comes from the approval gate at the end, not
 from the mode.
+
+**Invoked with `--append <slug>`?** This is mid-flight intake into an existing manifest:
+run the planning steps for the **new tickets only**, as laid out in `## Append mode` below,
+leaving every existing bucket untouched. The fresh-manifest path (steps 1–6) applies when
+no `--append` is given.
 
 ## 1. Resolve the tickets
 
@@ -59,6 +70,29 @@ Without one, `Acceptance` falls back to the repo's CI commands, `Validation` is
 `none`, and `Validated` stays `pending`. `/validate-manifest` selects `pending`
 buckets, finds no profile, and records each as `unverified` with the reason — so the
 gap is reported downstream instead of silently skipped.
+
+**Also read the profile's `## Review standards` section** (reviewer-facing judgement
+rules, distinct from `## Gotchas`). Tolerate its absence — a new section starts empty,
+and a no-profile repo has none at all. Standards that shape *how code must be written*
+(not just how it is reviewed) go verbatim into each affected bucket's `Constraints`, so
+workers meet them before review; the rest are surfaced to the user at step 6.
+
+**Then read `~/.claude/manifests/<repo-name>/lessons.md`** with the Read tool (a missing
+file means no lessons yet — carry on). It accumulates per-repo lessons from past runs.
+Apply only entries with `status: open`; **skip any `promoted:` entry** (already in the
+profile — applying it again double-applies it) and any `stale` entry. Before applying an
+`open` lesson, **anchor-check** it: confirm its `anchor:` still exists (the file path is
+present, or the command/flag is still found via `rg`). A lesson whose anchor is gone is
+**surfaced at step 6 as stale, not applied** — do not write `stale` back (you are a
+reader; `/validate-manifest` and `/manifest-retro` own the file). Map an applied lesson
+by its `kind` to where it lands when authoring a bucket:
+
+- `constraint` → the bucket's `Constraints`
+- `acceptance` → an `Acceptance` check
+- `validation` → a `Validation` check
+- `gotcha` → `Constraints` (worker-facing) or surfaced at step 6 (ops-facing)
+- `review-standard` → surfaced at step 6 (the profile's `## Review standards` is its home;
+  `/manifest-retro` promotes it there)
 
 ## 2. Explore in parallel (token-efficient)
 
@@ -171,6 +205,8 @@ Run: —
 - Worktree: —
 - Dispatch: —
 - PR: —
+- Review: pending
+- Review-rounds: 0
 - Notes: —
 - Validated: pending
 - Evidence: —
@@ -230,9 +266,84 @@ they become the worker's prompt verbatim, so vagueness here is vagueness there.
 "Update the frontend" is a failure; "Replace moment.js with date-fns in
 `libs/common-frontend/src/utils/date.ts`, preserving output format" is not.
 
-`Run`, `Status`, `Worktree`, `Dispatch`, `PR`, `Notes`, `Validated`, `Evidence`, and
-`## Handoff` are mutable — the implement and validate skills write them as they go so
-any run can resume.
+`Run`, `Status`, `Worktree`, `Dispatch`, `PR`, `Review`, `Review-rounds`, `Notes`,
+`Validated`, `Evidence`, and `## Handoff` are mutable — the implement and validate
+skills write them as they go so any run can resume. `/implement-manifest` owns `Review`
+(`pending|reviewing|fixing|clean|capped`) and `Review-rounds` (an integer): set them to
+`pending` / `0` in the template and do not touch them again.
+
+Two sidecar trees sit beside the manifest, each in its own **subdir** so the flat
+`*.md` manifest-listing glob in implement/validate never picks them up:
+`~/.claude/manifests/<repo-name>/plancheck/<slug>.md` (this skill's cold plan-check,
+step 5b) and `~/.claude/manifests/<repo-name>/reviews/<slug>.md`
+(`/implement-manifest`'s per-bucket review findings).
+
+## 5b. Cold plan-check
+
+An independent reviewer cold-reads the written manifest for semantic defects before the
+human gate. It has not seen your reasoning or the step-2 Explore outputs — give it the
+code, not your conclusion.
+
+**Dump the raw ticket text to a scratchpad file** (summary + description + acceptance
+criteria for every ticket, as fetched in step 1). The reviewer cannot call Jira, so
+without this it cannot check AC coverage.
+
+**Tier 1 — local codex, cross-family.** From the repo root, run `codex exec -s read-only`
+with a prompt that references four absolute paths: the brief
+(`<plugin-root>/references/plancheck-brief.md`, where `<plugin-root>` is two directories
+above this skill's base directory), the written manifest, the profile (or the literal
+`none`), and the ticket-text file; codex reads the repo as its working directory. Pass the
+prompt on stdin (`codex exec -s read-only -` with the prompt piped in) so path length is
+never an issue. Run it with `dangerouslyDisableSandbox` (codex needs the SSH agent /
+network) and an **explicit long Bash timeout** (e.g. 600000 ms) — the default two minutes
+will kill a repo-wide cold read and trigger the fallback for no real reason.
+
+**Tier 2 — fallback, fresh opus subagent.** Codex failure = a nonzero exit, a timeout, or
+output with no `FINDINGS:` marker. Then dispatch a fresh `general-purpose` subagent on
+`model: opus` (review is the deliverable — CLAUDE.md's subagent-model rule), cold: give it
+only the brief, the manifest, the profile, and the ticket-text file (absolute paths), and
+repo read access — never your reasoning or the Explore outputs. Ask it to return the
+`FINDINGS:` block inline.
+
+**If both tiers fail** (neither produces a `FINDINGS:` marker), do not treat the absence
+of findings as a clean read — that is the clean-vs-failed confusion the `FINDINGS: none`
+case exists to prevent. Write the sidecar with `family: none — plan-check failed:
+<reason>` and no findings, and let step 6 report the failure plainly.
+
+**Record findings and fates in the sidecar** at
+`~/.claude/manifests/<repo-name>/plancheck/<slug>.md` with the **Write/Edit tool** (the
+Bash sandbox cannot write under `~/.claude/manifests`). Create the `plancheck/` subdir if
+absent. **Always write the header** (date, mode, family) — on a `FINDINGS: none` read and
+on a both-tiers-fail too — so step 6 always has a sidecar path and a family to cite (the
+Outcome promises a sidecar every turn). Shape:
+
+```markdown
+# Plan-check: <slug>
+- date: <YYYY-MM-DD>
+- mode: fresh
+- family: codex | opus-subagent
+
+## F1 — blocking — <description>
+- evidence: <file:line | ticket quote | manifest quote>
+- fate: fixed | disputed
+- note: <what you changed, or why you dispute it>
+```
+
+Then resolve every finding — none may stay fate-less:
+
+- **You MAY fix** a finding you agree with: edit the manifest and record `fate: fixed`
+  with the change. Fixing your own plan is fine — find-never-fix binds the *reviewer*, not
+  you. A `FINDINGS: none` read leaves nothing to resolve.
+- **You MAY NOT reject** a finding yourself (that is self-inspection). A finding you
+  disagree with is recorded `fate: disputed` with a one-line reason and goes to the **user
+  at step 6** — the user owns the call.
+- **One pass, no re-check loop.** A fix is not re-reviewed; the user sees the final
+  manifest at step 6 regardless.
+
+**After any fix, re-check the step-5 invariants.** A dependency-edge fix can force a
+bucket reorder so every `Depends on:` still points at a bucket defined earlier.
+
+Record which family actually reviewed (for the step-6 report).
 
 ## 6. Stop and ask
 
@@ -250,9 +361,120 @@ Where a bucket carries an `Architecture:` block, surface it for approval now. Th
 is the one chance to catch a wrong architectural call before a worker builds on it;
 the worker will treat the block as settled.
 
+**Surface the cold plan-check (step 5b).** State which family reviewed, the sidecar path,
+and the count of findings fixed. List every `disputed` finding with the reviewer's
+evidence and your one-line reason — the user adjudicates each. If both reviewer tiers
+failed (`family: none`), say so plainly — the manifest was **not** cold-read — rather than
+reporting a clean read. Also list any lesson surfaced as **stale** in step 1b (anchor
+gone), so the user can prune it.
+
+**The approval ask is blocked until no plan-check finding is fate-less** — every finding
+must be `fixed` or `disputed` first.
+
 Then ask for approval before any implementation. Do not chain into
 `/implement-manifest` on your own.
 
 Offer to write the inferred dependencies back to Jira as issue links
 (`jira-inator:jira-ticket-linker`) — useful when the plan should be visible to the
 team, skippable when it's a local working plan.
+
+## Append mode (`--append <slug>`)
+
+New tickets arrive while a run is in flight. `--append <slug>` scopes **only** the new
+tickets, computes their dependencies against the existing manifest, and inserts new
+`pending` buckets — without touching any existing bucket. One manifest, no babysitting.
+
+**Pickup is a re-invoke, not a growing wait loop.** `/implement-manifest` parses buckets
+once at step 1 and works from that snapshot, so appended buckets are invisible to a
+running coordinator. That is deliberate: rescanning the file mid-run reintroduces the
+two-writer / stale-snapshot risk. After the current wave settles and the coordinator's
+turn ends, the user re-invokes `/implement-manifest <slug>`, whose resume re-parses the
+whole file and dispatches the new `pending` wave into the **same** Orca `Run:`.
+
+### 1. Resolve and scope the new tickets
+
+Resolve the new ticket keys as in step 1. **Drop any ticket already present in the
+header `Tickets:` line** — it is already bucketed. Fetch the rest from Jira.
+
+Reuse the profile named in the manifest's `Profile:` header (do **not** re-match it), and
+read `~/.claude/manifests/<repo-name>/lessons.md` and the profile's `## Review standards`
+section exactly as step 1b does — the new buckets need the same hermetic `Constraints` /
+`Acceptance`, lessons, and standards as fresh ones.
+
+### 2. Explore only the new tickets
+
+Run step-2 Explore subagents for the **new tickets only**. Existing buckets are **not**
+re-explored. To catch a new ticket consuming a symbol/API an existing bucket introduces
+(step-3's non-file signal), pass the existing buckets' `Target` and `Change` lines into
+each new ticket's Explore prompt and ask it to flag consumption.
+
+### 3. Recompute dependencies
+
+- **new → existing:** computed from the existing buckets' already-recorded `Target` /
+  `Change` lines (no re-exploration) plus the consumption flags from step 2.
+- **new → new:** computed in full among the appended tickets.
+- **Topologically order the new buckets among themselves** before insertion, and
+  **continue the existing bucket-letter sequence** (if the manifest ends at `C`, the new
+  ones are `D`, `E`, …).
+
+**Refuse an existing → new prerequisite.** New buckets insert at the end (before
+`## Handoff`), so a new → existing dep always points earlier, and new → new deps point
+earlier after the topo sort. But a new bucket that must be a *prerequisite of an existing
+bucket* cannot be expressed without editing the existing bucket's deps forward — that is a
+**re-plan, not an append**. Detect it and **escalate to the user**; do not force it.
+
+### 4. Overlap triage (new ticket overlaps a `dispatched`/`done` bucket)
+
+**STACK is the default.** The new bucket `Depends on:` the overlapping bucket, with
+`PR base:` that bucket's branch (or, if its PR is already `MERGED`, that bucket's own
+`PR base:` — check with `gh pr view <pr> --json state`). A stack is a pure append: it
+touches no existing bucket's fields, and existing step-1 blocking + the step-9 rebase rule
+already cover it.
+
+- **Fold-in is only *offered*, never written by `--append`.** Folding a ticket into an
+  existing bucket rewrites that bucket's `Tickets`/`Change`/`Target`/`Acceptance`
+  (multi-line, not mutable), and step 1 would never re-enter a `done` bucket to act on it.
+  So `--append` only offers fold-in as an alternative; the user then performs it inside a
+  coordinator session as a step-9 "change agreed in parent-session discussion".
+- **Wait is the precondition for fold-in**, applicable only while the overlapping bucket
+  is still `dispatched` (you cannot re-dispatch a live worker; it must settle first).
+- **PR/review coherence decides whether fold-in is offered at all** — the same axis step 4
+  buckets on. Same-PR surface + reopenable (not merged) bucket → offer fold-in;
+  separable change or merged bucket → stack is the only option. Stack stays the default
+  in every case.
+
+### 5. Draft, plan-check, approve — then insert
+
+1. **Draft the new buckets in the scratchpad** (not the live manifest). Apply step 2b
+   (repo-provided guidance → `Guidance:`), the step-4 bucketing and per-bucket model
+   rules, and the step-5 field rules to the new tickets. Use the step-5 template, so each
+   drafted bucket carries `Review: pending` and `Review-rounds: 0` — the insert is a pure
+   copy and adds no fields.
+2. **Cold plan-check the new buckets** (step 5b), scoped to the drafts; also give the
+   reviewer the existing buckets' `Target`/`Change` lines so it can check new → existing
+   edges. Append its findings to the **same** `plancheck/<slug>.md` sidecar under a
+   per-pass heading (e.g. `## Append pass <date>`) and number findings fresh within it.
+   **Plan-check fixes edit the scratchpad draft, never the live manifest** — an unlocked
+   Write there would race the coordinator. A finding that implicates an *existing* bucket
+   cannot be fixed by `--append`; dispute it, or escalate as a re-plan.
+3. **Run the step-6 approval BEFORE the insert.** Fresh mode writes then asks, but an
+   unapproved `pending` bucket in a live manifest could be dispatched by any resume. So
+   append mode drafts → approves → *then* inserts. The approval ask ends the turn; the
+   insert happens on the user's yes.
+4. **Insert via `manifest.py append`** — one call per bucket, in topo order:
+
+   ```
+   python3 <plugin-root>/scripts/manifest.py append <manifest> <bucket-md-file>
+   ```
+
+   (`<plugin-root>` is two directories above this skill's base directory.) This is a
+   lock-safe subcommand: under the same `flock` the coordinator's `set` uses, it inserts
+   the bucket section immediately before the first `## Handoff` (EOF if none) and merges
+   the bucket's ticket keys into the header `Tickets:` line — so **do not edit `Tickets:`
+   yourself**. It refuses a duplicate bucket heading and a ticket key already in the
+   header. Stop on the first failure and report what landed. Run it with
+   `dangerouslyDisableSandbox` if it reports `Operation not permitted`.
+
+**`--append` never writes `## Handoff`** (step 10 of `/implement-manifest` would clobber
+it). Close by telling the user to **re-invoke `/implement-manifest <slug>` after the
+current wave settles** to pick up the new buckets.
