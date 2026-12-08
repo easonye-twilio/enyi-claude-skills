@@ -9,7 +9,7 @@
     {
       "name": "enyi-claude-skills",
       "source": "./",
-      "description": "Ticket-to-PR workflow: tickets-to-manifest, implement-manifest, validate-manifest, deepreview-branch."
+      "description": "Ticket-to-PR workflow: tickets-to-manifest, implement-manifest, validate-manifest, deepreview-branch, manifest-retro."
     }
   ]
 }
