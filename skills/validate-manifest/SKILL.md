@@ -72,9 +72,11 @@ one with the user.
 `~/.claude/manifests/<repo>/lessons.md` if it exists (a missing file is normal — just skip
 this). It is read-only here; never edit it from step 1. Apply only `open`, non-`promoted:`,
 non-`stale` records whose `kind:` is `gotcha` or `validation`, and anchor-check each before
-applying: for a file-path anchor `test -e`, for a command/flag anchor `command -v`. A record
-whose anchor no longer resolves is surfaced as stale ("lesson L<n> anchor <x> missing") and
-**not** applied. Use the surviving ones to pre-warn — a known validation pitfall for this
+applying by anchor type: a file-path anchor with `test -e`; an **executable-command** anchor
+with `command -v`; a **flag or any other non-executable** anchor (e.g. `--worktree`) by grepping
+the repo/skill text for it (`command -v --worktree` always fails, so never use it for a flag). A
+record whose anchor no longer resolves is surfaced as stale ("lesson L<n> anchor <x> missing")
+and **not** applied. Use the surviving ones to pre-warn — a known validation pitfall for this
 repo, a resource that must be checked — not as checks in their own right.
 
 **Checks.** Each bucket's `Validation:` field lists numbered checks (`V1`, `V2`, …),

@@ -83,9 +83,11 @@ This skill knows nothing about manifests, so find the repo's profile the same wa
 - Get the remote name: `git -C '<WORKTREE>' remote get-url origin` when WORKTREE is set,
   otherwise `git remote get-url origin`, then `basename -s .git` of its output.
 - Profiles live at `../../profiles/<name>.md` relative to this skill's base directory. For each
-  profile, split its `Repos:` line on commas, trim whitespace, and compare whole entries for
-  **equality** — never a substring (`twilio-agent-connect-python` is a prefix of
-  `twilio-agent-connect-python-em`).
+  profile, take its `Repos:` line, **strip the leading `Repos:` key first**, then split the
+  remainder on commas, trim whitespace, and compare whole entries for **equality** — never a
+  substring (`twilio-agent-connect-python` is a prefix of `twilio-agent-connect-python-em`).
+  (Stripping the key matters for a single-repo profile: `Repos: one-console` must yield the
+  entry `one-console`, not `Repos: one-console`, which would never match.)
 - **Exactly one match** → read that profile's `## Review standards` section. Unlike step 1b,
   **do not ask the user** on no match, several matches, or no `origin` remote — this skill runs
   non-interactively (it is the last-resort reviewer tier). In all of those cases there are no
@@ -211,7 +213,7 @@ Rules:
 - Trace, don't scan - actually trace variable lifecycles and data flows
 - Show your work - show the full lifecycle trace for NPE risks
 - Be specific - include file:line and quote actual code
-- Focus on crashes and vulnerabilities, not style
+- Focus on crashes and vulnerabilities, not style — except violations of the Repo Review Standards above, which are in scope
 
 ## How to Read the Diff
 

@@ -97,7 +97,8 @@ Each candidate names exactly one destination in the machinery:
 2. **A mistake a hermetic check could have caught** (mechanical) → a new `Acceptance`/profile
    check, or wire in an existing one.
 3. **`deepreview-branch` missed a judgement-call defect** → a rule in the profile
-   `## Review standards` (the reviewer reads it).
+   `## Review standards` (the reviewer reads it). The first rule added to an empty section
+   replaces its placeholder (see step 6).
 4. **A SKILL.md step was ambiguous and caused a wrong action** → an edit to that skill's
    `SKILL.md` (`tickets-to-manifest`, `implement-manifest`, or `validate-manifest`).
 5. **A `scripts/` gap** (`manifest.py`, `check-suppressions.sh`) → a script change.
@@ -150,6 +151,10 @@ changed through PRs, never a commit to main. So:
   until the next `/plugin update` and may be behind. Apply the picked edits to that fresh
   content and commit per file (commit subject ≤50 chars, imperative; end the message with the
   `Co-Authored-By:` line).
+- When the edit adds the **first** `- ` rule to a profile section that still holds its empty
+  placeholder (`## Review standards`'s `_(No standards recorded yet.)_`, or a `## Gotchas`
+  placeholder), **delete that placeholder line** in the same edit, so the section does not
+  contradict itself.
 - Open **one PR** with the repo's PR template (3-sentence summary paragraph, then bullets by
   destination each citing its traced moment), titled `retro(<repo>): machinery fixes from
   <slug>`, ending the body with the PR attribution line. Never write the clone directly; never
