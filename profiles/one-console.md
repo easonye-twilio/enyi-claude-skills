@@ -72,6 +72,14 @@ token usage, and states deliberately and report mismatches as findings.
 - `test -f libs/common-e2e/.env.dev` / `.env.stage` for the environment you will hit.
   Check presence only; never print contents.
 
+## Review standards
+
+Reviewer-facing judgement rules for `deepreview-branch` and the manifest reviewers — calls no
+hermetic check can make. One rule per `- ` bullet; no bullets means this section is empty and
+readers skip it. Added over time by `/manifest-retro`.
+
+_(No standards recorded yet.)_
+
 ## Gotchas
 
 - **One authenticated session and one tab at a time.** Concurrent logins as the same
