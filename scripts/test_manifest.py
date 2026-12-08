@@ -322,6 +322,145 @@ class RobustnessTest(ManifestTest):
             self.assertEqual(text.count(f"- {field}: "), 1, field)
 
 
+class ReviewFieldsTest(ManifestTest):
+    def test_review_and_rounds_are_mutable_and_separate_lines(self):
+        self.set("B", "Review", "reviewing")
+        self.set("B", "Review-rounds", "1")
+        text = self.read()
+        self.assertIn("- Review: reviewing\n", text)
+        self.assertIn("- Review-rounds: 1\n", text)
+        self.assertNotIn("- Review: reviewing 1", text)
+
+    def test_review_rounds_is_integer_validated(self):
+        code, _, err = self.set("A", "Review-rounds", "two")
+        self.assertEqual(code, 2)
+        self.assertIn("non-negative integer", err)
+
+    def test_review_value_is_constrained(self):
+        self.assertEqual(self.set("A", "Review", "clean")[0], 0)
+        code, _, err = self.set("A", "Review", "bogus")
+        self.assertEqual(code, 2)
+        self.assertIn("Review must start with one of", err)
+
+    def test_review_fields_show_in_status(self):
+        self.set("A", "Review", "fixing")
+        self.set("A", "Review-rounds", "2")
+        _, out, _ = run(manifest.cmd_status, self.path)
+        self.assertIn("review=fixing", out)
+        self.assertIn("review-rounds=2", out)
+
+
+APPEND_MANIFEST = """\
+# Manifest: demo
+Repo: demo
+Base: main
+Tickets: T-1, T-2
+Run: run_old
+
+## Bucket A — T-1: First
+- Tickets: T-1
+- Status: done
+
+## Bucket B — T-2: Second
+- Tickets: T-2
+- Status: pending
+
+```
+## Bucket C — fenced, not a bucket
+- Status: fenced
+```
+
+## Handoff
+- Next: re-invoke
+"""
+
+NEW_BUCKET = "## Bucket D — T-9: New\n- Tickets: T-9\n- Status: pending\n- Review: pending\n"
+
+
+class AppendTest(ManifestTest):
+    def setUp(self):
+        super().setUp()
+        self.write(APPEND_MANIFEST)
+        self.bucket = os.path.join(self.dir.name, "bucket.md")
+
+    def write_bucket(self, text):
+        with open(self.bucket, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+
+    def append(self):
+        return run(manifest.cmd_append, self.path, self.bucket)
+
+    def test_inserts_before_handoff_and_after_fenced_bucket(self):
+        self.write_bucket(NEW_BUCKET)
+        code, out, _ = self.append()
+        self.assertEqual(code, 0)
+        text = self.read()
+        self.assertIn("## Bucket D — T-9: New\n", text)
+        self.assertLess(text.index("## Bucket D"), text.index("## Handoff"))
+        self.assertGreater(text.index("## Bucket D"), text.index("## Bucket C — fenced"))
+        self.assertIn("- Review: pending\n", text)
+
+    def test_merges_ticket_keys_into_header(self):
+        self.write_bucket(NEW_BUCKET)
+        self.append()
+        self.assertIn("Tickets: T-1, T-2, T-9\n", self.read())
+
+    def test_inserts_at_eof_when_no_handoff(self):
+        self.write(APPEND_MANIFEST.replace("## Handoff\n- Next: re-invoke\n", ""))
+        self.write_bucket(NEW_BUCKET)
+        code, _, _ = self.append()
+        self.assertEqual(code, 0)
+        text = self.read()
+        self.assertTrue(text.rstrip("\n").endswith("- Review: pending"))
+        self.assertNotIn("## Handoff", text)
+
+    def test_refuses_duplicate_bucket_heading(self):
+        before = self.read()
+        self.write_bucket("## Bucket A — again\n- Tickets: T-7\n- Status: pending\n")
+        code, _, err = self.append()
+        self.assertEqual(code, 2)
+        self.assertIn("already in manifest", err)
+        self.assertEqual(self.read(), before)
+
+    def test_refuses_duplicate_ticket_key(self):
+        before = self.read()
+        self.write_bucket("## Bucket D — T-2: Dup\n- Tickets: T-2\n- Status: pending\n")
+        code, _, err = self.append()
+        self.assertEqual(code, 2)
+        self.assertIn("ticket key already in manifest", err)
+        self.assertEqual(self.read(), before)
+
+    def test_refuses_file_without_bucket_sections(self):
+        before = self.read()
+        self.write_bucket("just some text\nno bucket heading\n")
+        code, _, err = self.append()
+        self.assertEqual(code, 2)
+        self.assertIn("no `## Bucket` sections", err)
+        self.assertEqual(self.read(), before)
+
+    def test_inserts_verbatim_without_adding_review_fields(self):
+        self.write_bucket("## Bucket D — T-9: New\n- Tickets: T-9\n- Status: pending\n")
+        self.append()
+        text = self.read()
+        section = text[text.index("## Bucket D"):text.index("## Handoff")]
+        self.assertNotIn("Review:", section)
+
+    def test_creates_header_tickets_line_when_absent(self):
+        self.write(APPEND_MANIFEST.replace("Tickets: T-1, T-2\n", ""))
+        self.write_bucket(NEW_BUCKET)
+        code, _, _ = self.append()
+        self.assertEqual(code, 0)
+        self.assertIn("Tickets: T-9\n", self.read())
+
+    def test_preserves_crlf_line_endings(self):
+        self.write(APPEND_MANIFEST.replace("\n", "\r\n"))
+        self.write_bucket(NEW_BUCKET)
+        self.append()
+        text = self.read()
+        self.assertNotIn("\n", text.replace("\r\n", ""))
+        self.assertIn("## Bucket D — T-9: New\r\n", text)
+
+
 class MainTest(unittest.TestCase):
     def test_usage_on_bad_arguments(self):
         code, _, err = run(manifest.main, ["manifest.py"])
@@ -338,6 +477,18 @@ class MainTest(unittest.TestCase):
             code, out, _ = run(manifest.main, ["manifest.py", "status", path])
             self.assertEqual(code, 0)
             self.assertIn("B  done", out)
+
+    def test_dispatches_append(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "m.md")
+            bucket = os.path.join(directory, "b.md")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("# M\nTickets: T-1\n\n## Bucket A — x\n- Tickets: T-1\n- Status: pending\n")
+            with open(bucket, "w", encoding="utf-8") as handle:
+                handle.write("## Bucket B — y\n- Tickets: T-2\n- Status: pending\n")
+            code, out, _ = run(manifest.main, ["manifest.py", "append", path, bucket])
+            self.assertEqual(code, 0)
+            self.assertIn("appended B", out)
 
 
 if __name__ == "__main__":
