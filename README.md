@@ -10,6 +10,7 @@ Claude Code plugin with a ticket-to-PR workflow:
 
 Also included:
 
+- `handoff` — write a handoff of the current session plus a kickoff prompt for a fresh one; honors "omit X" / "focus on Y" direction, `--auto` launches the new session via the Orca CLI with the same model and effort
 - `standup` — daily standup digest from Jira, GitHub, Slack, git and calendar, written to the Obsidian daily note
 - `screenshot-changes` — capture UI screenshots that demonstrate the current branch's changes
 
