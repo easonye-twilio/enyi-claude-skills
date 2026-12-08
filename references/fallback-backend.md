@@ -58,17 +58,44 @@ ready bucket:
                   the sandbox (TLS error): run them with the sandbox disabled. You have no
                   `ask` command and no Orca: where the spec says to ask, or to send
                   `worker_done`, instead stop and end your message with `STATUS: failed
-                  — needs decision: <question>`. Run the review as
-                  `/enyi-claude-skills:deepreview-branch origin/<pr-base> --worktree
-                  <absolute path>`: it does not inherit your `cd`. Tell any other
-                  sub-agent to run git as `git -C <absolute path>` for the same reason.\n\n
+                  — needs decision: <question>`. You do NOT review your own code — a separate
+                  find-only reviewer runs after you report. Tell any other sub-agent to run
+                  git as `git -C <absolute path>` (it does not inherit your `cd`).\n\n
                   <same task spec as step 6>")
    ```
 
 Launch an entire wave in one message so buckets run concurrently. As each result
-arrives, verify it (step 8), write `Status`, `PR`, and `Notes`, and transition its
-tickets to In Review (step 2). Then proceed to the next wave. Everything else — task
-spec, PR handling, review — is unchanged.
+arrives, verify the impl (step 8a), write `Status: done`, `Review: pending`, `PR`, and
+`Notes`, write the `Attempt <n>` block to the sidecar (`reviews/<slug>.md`), transition its
+tickets to In Review (step 2), and unblock dependents. Then run the independent review
+(below) before proceeding to the next wave. Task spec and PR handling are otherwise unchanged.
+
+## Reviewer (steps 8b/8c, no Orca)
+
+The worker does not review its own code (step 6). After an impl is verified, review its PR
+find-only. Record the impl HEAD SHA before you start; confirm HEAD and `git status
+--porcelain` are unchanged after (find-only enforcement). Set `Review: reviewing`, then use
+the first tier that works:
+
+1. **Local `codex` CLI** (cross-family). Run it in the worktree with the sandbox disabled,
+   pass it the brief, the PR base, and the profile's `## Review standards` section:
+   ```
+   cd <absolute worktree path> && codex exec -s read-only "<contents of
+     ../../references/review-brief.md with <pr-base> substituted; plus the bucket profile's
+     `## Review standards` section inlined as text, or `none` if there is no such section or
+     no profile>"
+   ```
+2. **A fresh find-only `Agent`** running `/deepreview-branch` (same family, last resort).
+   Launch an `Agent` (not a coordinator call — that would pull the whole review transcript
+   into the coordinator's context) whose prompt is to run
+   `/enyi-claude-skills:deepreview-branch origin/<pr-base> --worktree <absolute path>` and
+   return only the `FINDINGS:` line. Map its `critical`/`high` → `blocking`, `medium` → `nit`.
+   (deepreview reads the profile's `## Review standards` itself; still tolerate its absence.)
+
+Parse the reviewer's findings into the sidecar in the `F<n> blocking|nit` grammar, then route
+(step 8c): no blocking → `Review: clean`; blocking → `Review: fixing`, `Review-rounds++`, and
+re-dispatch the fix to the bucket's impl worker as a new `Agent` (step 9). Report which family
+reviewed.
 
 **Limits.** A bucket's `Agent` does not survive a coordinator restart and writes no
 `Dispatch:`, so a resumed run (step 1) treats it as not running and finds its work through

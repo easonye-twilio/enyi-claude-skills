@@ -94,20 +94,66 @@ orca orchestration check --wait --types "worker_done,escalation,question" \
 This loop is self-contained: a timeout or empty batch means keep calling `check
 --wait` again, not end the turn. Do not wrap `/implement-manifest` in `/loop` —
 that would end the turn and re-enter the skill from step 1 instead of resuming
-this wait.
+this wait. The loop also carries reviewer `worker_done` messages (step 8b), so it runs
+until every bucket is both impl-done and review-settled.
+
+**The wait loop never rescans the manifest for appended buckets.** A `--append` run may add
+`pending` buckets to the file at any time, but this coordinator works only from the bucket
+snapshot taken at step 1; growing the loop to re-read the file would reintroduce the
+two-writer staleness risk. Appended buckets are picked up by a re-invoke of
+`/implement-manifest <slug>` after this run settles (step 10), not by this loop.
 
 Process **every** message in the batch before acking:
 - `question` → `orca orchestration reply --id <msgId> --body "<answer>" --json`
 - `escalation` → decide, then reply, or mark the bucket `failed` and `worker-release` it
 - `worker_done` → validate the payload's `taskId`/`dispatchId` against the bucket you
-  expect, then verify the report (step 8). Everything after that depends on the verdict:
-  - **Accepted** → write `Status: done`, `PR`, and `Notes` (nits left unfixed) to the
-    manifest (for a validation fix, also set `Validated: pending`; never reset `Redispatches` or `Fixes`), transition its ticket(s) to In Review (step 2), and only then
-    `orca orchestration worker-release --dispatch <id> --json`.
+  expect. What you do next depends on which worker it was — read the bucket's `Review` field
+  and the task title:
+
+  **An impl or fix worker** (title `<bucket title>`, `Review` absent/`pending`/`fixing`):
+  verify the impl report (step 8a). Then:
+  - **Accepted (impl verified)** → write `Status: done`, `Review: pending`, `PR`, and `Notes`
+    to the manifest (for a validation fix, also set `Validated: pending`; never reset
+    `Redispatches`/`Fixes`/`Review-rounds`), write the `Attempt <n>` block to the sidecar
+    (`reviews/<slug>.md`), transition its ticket(s) to In Review (step 2), and
+    `orca orchestration worker-release --dispatch <id> --json` (the impl terminal is done;
+    the reviewer is a new worker). Then **dispatch the reviewer** (below) — this is step 8b.
+    A fix worker accepted this way goes back to review, not straight to clean.
   - **Rejected, attempts left** → re-dispatch (step 9) into the same terminal. Do not
     move the ticket and do not release: release removes the terminal step 9 reuses.
   - **Rejected, cap reached** → write `Status: failed` with the reason in `Notes` (and
     `Validated: unverified` if it was a validation fix), then release.
+
+  **A reviewer** (title `<bucket title> — review`, `Review: reviewing`): record its findings
+  to the sidecar and run the find-only HEAD/`headRefOid` check (step 8b), then route (step
+  8c): no blocking → `Review: clean`; blocking → `Review: fixing`, `Review-rounds++`, and
+  re-dispatch the fix to the impl worker (step 9) — a fresh `--agent claude` terminal, since
+  the impl terminal was released. Either way `worker-release` the reviewer's dispatch once its
+  findings are recorded.
+
+### Dispatching the reviewer (step 8b)
+
+The reviewer **reuses the bucket's `Dispatch:` slot** but is a new worker on its own
+terminal. It runs on its own model family, so pass **no bucket `--model`** — let the agent's
+default stand. Record the impl HEAD SHA and the PR `headRefOid` first (find-only check).
+Write `Review: reviewing`, then `Dispatch: pending`, then start:
+
+```bash
+orca orchestration worker-start --run <runId> \
+  --spec "<reviewer spec: the contents of ../../references/review-brief.md, with <pr-base>
+           substituted; plus the bucket profile's `## Review standards` section inlined as
+           text, or the literal `none` if the profile has no such section or no profile
+           exists; plus the PR url and branch>" \
+  --task-title "<bucket title> — review" \
+  --worktree "<worktreeId>" \
+  --agent codex --keep-open --json \
+  | jq -c '{task:.result.taskId, dispatch:.result.dispatchId, state:.result.state,
+            agent:.result.launch.effective.agent}'
+```
+
+Write the reviewer's `Dispatch:` id as soon as it returns. If `--agent codex` is unavailable
+or refused, fall back to the tier-2/tier-3 reviewers in `../../references/fallback-backend.md`
+(local `codex` CLI, then a fresh Claude `/deepreview-branch`). Report which family reviewed.
 
 Ack, then wait again. A timeout or empty batch is a **checkpoint, not a failure** —
 keep waiting. After three consecutive empty waits:
