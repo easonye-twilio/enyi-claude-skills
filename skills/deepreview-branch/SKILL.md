@@ -75,6 +75,28 @@ Also collect branch context to include in the review, and store the reviewed bra
 git log --oneline <MERGE_BASE>..HEAD
 ```
 
+## Step 2b: Resolve repo review standards
+
+This skill knows nothing about manifests, so find the repo's profile the same way
+`tickets-to-manifest` step 1b does: by the git remote's repo name.
+
+- Get the remote name: `git -C '<WORKTREE>' remote get-url origin` when WORKTREE is set,
+  otherwise `git remote get-url origin`, then `basename -s .git` of its output.
+- Profiles live at `../../profiles/<name>.md` relative to this skill's base directory. For each
+  profile, take its `Repos:` line, **strip the leading `Repos:` key first**, then split the
+  remainder on commas, trim whitespace, and compare whole entries for **equality** — never a
+  substring (`twilio-agent-connect-python` is a prefix of `twilio-agent-connect-python-em`).
+  (Stripping the key matters for a single-repo profile: `Repos: one-console` must yield the
+  entry `one-console`, not `Repos: one-console`, which would never match.)
+- **Exactly one match** → read that profile's `## Review standards` section. Unlike step 1b,
+  **do not ask the user** on no match, several matches, or no `origin` remote — this skill runs
+  non-interactively (it is the last-resort reviewer tier). In all of those cases there are no
+  standards: set REVIEW_STANDARDS to `None` and REVIEW_PROFILE to `none`.
+
+Set REVIEW_STANDARDS to the section's `- ` bullet rules. If the section is missing, has only its
+placeholder, or has no `- ` bullets, treat it as empty and set REVIEW_STANDARDS to `None`. Set
+REVIEW_PROFILE to the matched profile name (or `none`). Both are tolerated-missing by design.
+
 ## Step 3: Spawn 3 parallel bug-finding agents
 
 Use the Agent tool to spawn 3 independent bug-finders. Each will analyze the same code but may catch different issues.
@@ -87,7 +109,7 @@ For each agent:
 - `subagent_type`: `general-purpose`
 - `model`: `opus` (the review reasoning is the deliverable)
 - `description`: `Bug hunter pass [1/2/3]`
-- `prompt`: Use the bug-finder prompt below, with the diff, branch context, WORKTREE_INSTRUCTIONS and DIFF_MODE_INSTRUCTIONS inserted
+- `prompt`: Use the bug-finder prompt below, with the diff, branch context, WORKTREE_INSTRUCTIONS, DIFF_MODE_INSTRUCTIONS and REVIEW_STANDARDS inserted
 
 ### Bug-Finder Prompt (use for all 3 agents)
 
@@ -103,6 +125,15 @@ This is a read-only review. Do not write or edit files, and do not use any GitHu
 ## Working Tree
 
 {{WORKTREE_INSTRUCTIONS}}
+
+## Repo Review Standards
+
+{{REVIEW_STANDARDS}}
+
+These are repo-specific judgement rules no hermetic check can enforce. A violation of a standard
+listed here is **in scope** and a valid finding even when it is not a crash or a security hole;
+report it at `medium` severity unless it is clearly worse. When this section is `None`, there are
+no such rules — ignore it.
 
 ## Critical Checks
 
@@ -182,7 +213,7 @@ Rules:
 - Trace, don't scan - actually trace variable lifecycles and data flows
 - Show your work - show the full lifecycle trace for NPE risks
 - Be specific - include file:line and quote actual code
-- Focus on crashes and vulnerabilities, not style
+- Focus on crashes and vulnerabilities, not style — except violations of the Repo Review Standards above, which are in scope
 
 ## How to Read the Diff
 
@@ -206,6 +237,7 @@ Format the output:
 ```
 Deep Code Review — <BRANCH_NAME> (<WORKTREE if set>) vs <BASE_BRANCH>
 <N commits reviewed>
+Review standards: <REVIEW_PROFILE> (none = no profile matched the repo)
 <BASE_NOTE if set>
 
 🔴 CRITICAL - Must fix before shipping

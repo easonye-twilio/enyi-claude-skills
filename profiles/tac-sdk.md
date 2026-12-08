@@ -82,6 +82,14 @@ Presence by name only; never print values.
 - `command -v ngrok` for `example`
 - Cloud auth: `[ -n "$AWS_PROFILE" ]`, then `aws sts get-caller-identity` (aws; uses the ambient profile. If `AWS_PROFILE` is unset, ask the user which profile; never read the `.env` file), `az account show` (microsoft), `gcloud auth list` (google)
 
+## Review standards
+
+Reviewer-facing judgement rules for `deepreview-branch` and the manifest reviewers — calls no
+hermetic check can make. One rule per `- ` bullet; no bullets means this section is empty and
+readers skip it. Added over time by `/manifest-retro`.
+
+_(No standards recorded yet.)_
+
 ## Gotchas
 
 - **Integrations pin the core SDK to a PyPI range** (`twilio-agent-connect>=2.x,<3`).

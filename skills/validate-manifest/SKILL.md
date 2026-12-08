@@ -68,6 +68,17 @@ The user names none → do not guess how to boot an unfamiliar system. Mark ever
 selected bucket `unverified` ("no validation profile for <repo>"), and offer to draft
 one with the user.
 
+**Lessons (pre-warn).** After loading the profile, read
+`~/.claude/manifests/<repo>/lessons.md` if it exists (a missing file is normal — just skip
+this). It is read-only here; never edit it from step 1. Apply only `open`, non-`promoted:`,
+non-`stale` records whose `kind:` is `gotcha` or `validation`, and anchor-check each before
+applying by anchor type: a file-path anchor with `test -e`; an **executable-command** anchor
+with `command -v`; a **flag or any other non-executable** anchor (e.g. `--worktree`) by grepping
+the repo/skill text for it (`command -v --worktree` always fails, so never use it for a flag). A
+record whose anchor no longer resolves is surfaced as stale ("lesson L<n> anchor <x> missing")
+and **not** applied. Use the surviving ones to pre-warn — a known validation pitfall for this
+repo, a resource that must be checked — not as checks in their own right.
+
 **Checks.** Each bucket's `Validation:` field lists numbered checks (`V1`, `V2`, …),
 each `auto`, `manual`, or `wait`. Older manifests have no `Validation:` field; for
 those, and for a bare branch/PR, derive checks from the profile's validation kinds and
@@ -191,3 +202,36 @@ One table: bucket, checks run, verdict, evidence path.
 Then, plainly: what could not be verified and why, what is waiting and on what, and
 which verdicts are judgments rather than tests (the profile says where no automated
 oracle exists — browser `pass` in one-console, manual phone tests in tac-sdk).
+
+**Harvest lessons.** This skill is the last to see a run, so it is where durable lessons are
+captured for the next one. Scan this run's `Notes` (implement's unfixed nits and must-do
+follow-ups) and `Evidence` (what broke, what could not be reached), and — if present —
+`~/.claude/manifests/<repo>/reviews/<slug>.md` findings. Look for **patterns**, not one-off
+follow-ups: a nit a reviewer raised across buckets, a validation failure that repeats, a
+resource that keeps being unreachable. A single run's one-off is not a pattern and is not a
+lesson.
+
+**Propose each candidate to the user and write only on approval** — one run's nit isn't a
+pattern, so nothing is written automatically. On approval, append each as an `L<n>` record to
+`~/.claude/manifests/<repo>/lessons.md` using the **Write/Edit tool, not Bash** (the Bash
+sandbox cannot write under `~/.claude/manifests`). If the file is missing, create it; otherwise
+read it and append. `<n>` is one past the highest existing `L<n>`. New records are `status:
+open`. Use exactly this record shape:
+
+```
+## L<n> — <one-line lesson>
+- date: <YYYY-MM-DD>
+- source: <slug> / <bucket> / <ticket or check id>   (Notes | Evidence | review-finding)
+- anchor: <file path | command | flag that must still exist>
+- kind: gotcha | constraint | acceptance | validation | review-standard
+- status: open | promoted: <PR#> | stale
+```
+
+`/manifest-retro` later rolls `open` lessons into profiles/skills via a PR and marks them
+`promoted:`; readers (`tickets-to-manifest` step 1b, this skill's step 1) skip `promoted:`
+records so a promoted lesson is applied once, from the profile, never twice.
+
+**Known gap.** This harvest runs only when the skill reaches step 6 with buckets selected. A
+run where nothing is selected (every bucket `n/a` or already a current `pass`), a bare branch/PR
+with no manifest and so no slug, or a run where `/validate-manifest` is simply never invoked,
+captures no lessons. That is an accepted limitation, not a bug to work around here.

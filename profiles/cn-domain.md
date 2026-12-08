@@ -170,6 +170,14 @@ Never print a value and never read `.env` files.
   only be inferred from the running version, and the verdict must say so
 - Temporal Cloud access for `component` checks on dev
 
+## Review standards
+
+Reviewer-facing judgement rules for `deepreview-branch` and the manifest reviewers — calls no
+hermetic check can make. One rule per `- ` bullet; no bullets means this section is empty and
+readers skip it. Added over time by `/manifest-retro`.
+
+_(No standards recorded yet.)_
+
 ## Gotchas
 
 - **ClickHouse query shape.** Wide queries time out on the prod datasource. Use the
