@@ -27,9 +27,10 @@ breaks a rule the repo enforces.
 
 If you were given a `## Review standards` section (as text, or a profile file path to read
 it from), apply those repo-specific judgement rules as part of this review. **Tolerate its
-absence:** a new section may be empty, and some repos have no profile at all — if the section
-is missing, empty, or the literal `none`, simply skip it and review on the general criteria
-above. Never fail a review because the section was absent.
+absence:** treat the section as empty — and skip it, reviewing on the general criteria above —
+when it is missing, the literal `none`, blank, carries no `- ` bullet rules, or contains only
+a placeholder such as `_(No standards recorded yet.)_`. Never fail a review because the
+section was absent or unfilled.
 
 ## Output
 

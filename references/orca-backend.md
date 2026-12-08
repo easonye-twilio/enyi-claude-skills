@@ -49,9 +49,11 @@ For each bucket whose dependencies are satisfied, transition its ticket(s) to In
 Progress (step 2), then **claim the bucket before creating anything**: write
 `Dispatch: pending` (this marker means "Orca backend, id not yet recorded"; it also
 replaces any id left from an earlier run), then `Status: dispatched`, with
-`manifest.py set`. A coordinator that dies after the claim is caught by the resume check
-(`implement-manifest` step 1) instead of dispatching the bucket twice. Then create the
-worktree and dispatch:
+`manifest.py set`, and **open the `Attempt <n>` block** in the sidecar (`state: dispatched`,
+`<n>` = highest + 1; put that `<n>` in the task spec). A coordinator that dies after the claim
+is caught by the resume check (`implement-manifest` step 1) — which sees the `dispatched` block,
+not a stale success — instead of dispatching the bucket twice. Then create the worktree and
+dispatch:
 
 ```bash
 # Worktree. --base-branch is the PR base from the manifest: main, or the parent
@@ -62,8 +64,11 @@ orca worktree create --repo id:<repoId> --name <bucket-branch-name> \
 
 # Dispatch. Note: --setup is REJECTED on an existing worktree selector, so it is
 # only ever passed at create time.
+# Write the step-6 task spec to an absolute scratchpad file first (Write tool) and pass it
+# with --spec-file, NOT inline --spec: the spec contains backticked shell (e.g. `git stash`,
+# `git commit`), and an inline double-quoted arg would run those in the coordinator's shell.
 orca orchestration worker-start --run <runId> \
-  --spec "<task spec, step 6>" \
+  --spec-file <scratchpad task-spec file> \
   --task-title "<bucket title>" \
   --worktree "<worktreeId>" \
   --agent claude --keep-open --model <bucket model> --effort <bucket effort> --json \
@@ -114,42 +119,71 @@ Process **every** message in the batch before acking:
   verify the impl report (step 8a). Then:
   - **Accepted (impl verified)** → write `Status: done`, `Review: pending`, `PR`, and `Notes`
     to the manifest (for a validation fix, also set `Validated: pending`; never reset
-    `Redispatches`/`Fixes`/`Review-rounds`), write the `Attempt <n>` block to the sidecar
-    (`reviews/<slug>.md`), transition its ticket(s) to In Review (step 2), and
+    `Redispatches`/`Fixes`/`Review-rounds`), **fill this dispatch's open `Attempt <n>` block**
+    (opened at claim time) in the sidecar (`reviews/<slug>.md`) — `state: succeeded` with the
+    `STATUS`/`PR`/`CHECKS`, transition its ticket(s) to In Review (step 2), and
     `orca orchestration worker-release --dispatch <id> --json` (the impl terminal is done;
     the reviewer is a new worker). Then **dispatch the reviewer** (below) — this is step 8b.
     A fix worker accepted this way goes back to review, not straight to clean.
-  - **Rejected, attempts left** → re-dispatch (step 9) into the same terminal. Do not
-    move the ticket and do not release: release removes the terminal step 9 reuses.
-  - **Rejected, cap reached** → write `Status: failed` with the reason in `Notes` (and
-    `Validated: unverified` if it was a validation fix), then release.
+  - **Rejected (failed/missing report), attempts left** → **fill this dispatch's open
+    `Attempt <n>` block** `state: rejected` (so resume does not read it as a success), then
+    re-dispatch (step 9) into the same terminal, which opens a fresh block. Do not move the
+    ticket and do not release: release removes the terminal step 9 reuses.
+  - **Rejected, cap reached** → **fill the open `Attempt <n>` block** `state: rejected`, write
+    `Status: failed` with the reason in `Notes` (and `Validated: unverified` if it was a
+    validation fix), then release.
 
   **A reviewer** (title `<bucket title> — review`, `Review: reviewing`): record its findings
-  to the sidecar and run the find-only HEAD/`headRefOid` check (step 8b), then route (step
-  8c): no blocking → `Review: clean`; blocking → `Review: fixing`, `Review-rounds++`, and
-  re-dispatch the fix to the impl worker (step 9) — a fresh `--agent claude` terminal, since
-  the impl terminal was released. Either way `worker-release` the reviewer's dispatch once its
-  findings are recorded.
+  to the sidecar and run the find-only snapshot/compare check (step 8b: HEAD, `headRefOid`, and
+  `git status --porcelain` each equal to the pre-review snapshot), then route (step 8c): no
+  blocking → `Review: clean`; blocking → `Review: fixing` and re-dispatch the fix to the impl
+  worker via step 9 (which increments `Review-rounds` — do not increment it here) — a fresh
+  `--agent claude` terminal, since the impl terminal was released. Either way `worker-release`
+  the reviewer's dispatch once its findings are recorded.
 
 ### Dispatching the reviewer (step 8b)
 
 The reviewer **reuses the bucket's `Dispatch:` slot** but is a new worker on its own
 terminal. It runs on its own model family, so pass **no bucket `--model`** — let the agent's
-default stand. Record the impl HEAD SHA and the PR `headRefOid` first (find-only check).
-Write `Review: reviewing`, then `Dispatch: pending`, then start:
+default stand. Snapshot the branch HEAD SHA, the PR `headRefOid`, and `git status --porcelain`
+first (the find-only compare baseline, step 8b). Write `Review: reviewing`, then
+`Dispatch: pending`, then start.
+
+**Build the reviewer spec in a file, never by interpolating the brief into a shell string.**
+The brief and the profile's `## Review standards` text carry backticks and quotes, and the
+profile is repo-controlled — interpolating it inline is a command-injection hole. Write the
+composed spec (the contents of `../../references/review-brief.md` with `<pr-base>` substituted;
+then the bucket profile's `## Review standards` section as literal text, or the literal `none`
+when there is no such section or no profile; then the PR url and branch; on a **re-review**,
+the still-`open` prior findings and each `disputed` finding by its ID with its evidence, asking
+the reviewer to CONFIRM or OVERTURN the disputes per step 8b; then the reporting protocol
+below) to a scratchpad file with the Write tool, and pass that file to `worker-start` via
+`--spec-file` (not inline `--spec`):
 
 ```bash
 orca orchestration worker-start --run <runId> \
-  --spec "<reviewer spec: the contents of ../../references/review-brief.md, with <pr-base>
-           substituted; plus the bucket profile's `## Review standards` section inlined as
-           text, or the literal `none` if the profile has no such section or no profile
-           exists; plus the PR url and branch>" \
+  --spec-file <scratchpad reviewer-spec file> \
   --task-title "<bucket title> — review" \
   --worktree "<worktreeId>" \
   --agent codex --keep-open --json \
   | jq -c '{task:.result.taskId, dispatch:.result.dispatchId, state:.result.state,
             agent:.result.launch.effective.agent}'
 ```
+
+`--spec-file` accepts a path or `-` (stdin). Use an absolute scratchpad path **outside the
+worktree**, not a file inside it — a file written into the worktree would change `git status
+--porcelain` and trip the find-only snapshot/compare check, and a later fix worker's
+`git add -A` could commit it.
+
+**Reporting protocol (append to the reviewer spec).** An Orca worker settles its task by
+*sending* `worker_done` — the coordinator cannot read a worker's transcript, so the reviewer
+must report explicitly. Tell the reviewer: when the review is complete, run
+`orca orchestration worker_done` (bare command, optionally piped to `jq`, no redirects or
+`&&`/`;` chaining — same rule as the impl worker's protocol block) with its single `FINDINGS:`
+line (the grammar in the brief) as the `--body`, and nothing else; it is non-interactive, so it
+asks nothing. The wait loop settles the review on that `worker_done` and reads the `FINDINGS:`
+line from the message `body`. A `worker_done` whose body has no `FINDINGS:` line is a failed
+review (do not infer "no findings") → fall back to the next tier.
 
 Write the reviewer's `Dispatch:` id as soon as it returns. If `--agent codex` is unavailable
 or refused, fall back to the tier-2/tier-3 reviewers in `../../references/fallback-backend.md`

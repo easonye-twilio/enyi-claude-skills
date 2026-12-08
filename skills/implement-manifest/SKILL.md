@@ -94,8 +94,21 @@ as `Review: pending` — it gets the full review once it reaches step 8.
 in `~/.claude/manifests/<repo>/reviews/<slug>.md` (a `reviews/` SUBDIR, so the flat `*.md`
 manifest glob never picks it up), written by the coordinator with the Write/Edit tool (the
 Bash sandbox cannot write under `~/.claude/manifests`). It is not the manifest and not the
-PR. Resume reads a bucket's verified `Attempt <n>` block from here, not from the PR
-description.
+PR. Resume reads a bucket's **latest** `Attempt <n>` block from here, not from the PR
+description. Each `Attempt <n>` block is keyed by a monotonic per-bucket sequence (one more
+than the highest already in the sidecar) — **not** by any counter sum, because the counters
+reset (a validation re-entry zeroes `Review-rounds`) and a sum could collide and make a stale
+success look current.
+
+**Each Attempt block carries a state**, so a dead re-dispatch can't be read as an old success:
+- The coordinator **opens** the block as `state: dispatched` at claim time (first dispatch and
+  every step-9 claim for an impl or fix worker), with `<n>` = highest + 1; that same `<n>` goes
+  in the task spec's `Attempt:` line.
+- On the worker's report, 8a **fills the same block**: `state: succeeded` with the
+  `STATUS`/`PR`/`CHECKS` on a pass, or `state: rejected` on a failed/missing report.
+- Resume treats a bucket as impl-verified only when the **latest** block is `state: succeeded`.
+  A latest block still `dispatched` (worker died) or `rejected` means the attempt never landed
+  → re-dispatch. Reviewer dispatches do **not** open Attempt blocks (they are not impl work).
 
 **`gh` and every git command that talks to the remote (`fetch`, `push`, `ls-remote`)
 fail inside the sandbox** (TLS certificate error), so run them with
@@ -150,12 +163,14 @@ For each bucket, in this order:
      otherwise the most recent `MERGED`; treat `CLOSED` only when it is the sole result.
    - A `MERGED` PR → record `done` with the PR URL and note that it merged outside this run.
      A `CLOSED` one → record `failed` ("PR closed unmerged") and tell the user.
-   - The bucket's sidecar (`reviews/<slug>.md`) carries a verified `Attempt <n>` block with
-     `n` equal to the bucket's current `Redispatches + Fixes + Review-rounds` (use only that
-     block; earlier attempts are stale), `STATUS: succeeded`, and a `CHECKS:` record covering
-     every acceptance ID (each `pass` or `pre-existing`) → the impl was already verified.
-     Set `Status: done`, `Review: pending` if not already, and continue at step 8b
-     (independent review). Only if the sidecar has no such block do you re-verify.
+   - The bucket's **latest** (highest-numbered) `Attempt <n>` block in the sidecar
+     (`reviews/<slug>.md`) is `state: succeeded`, with a `CHECKS:` record covering every
+     acceptance ID (each `pass` or `pre-existing`) → the impl was already verified. Always read
+     the latest block, never an earlier one — an older success must not mark a bucket that was
+     since re-dispatched `done`. Set `Status: done`, `Review: pending` if not already, and
+     continue at step 8b (independent review). If the latest block is `state: dispatched` (the
+     re-dispatched worker died) or `state: rejected` or absent, the attempt never landed →
+     re-dispatch (step 9); do not read an earlier success.
    - An open PR with no verified sidecar block, or no PR at all → the worker did not finish.
      Reuse the worktree holding `<branch>` and re-dispatch there (step 9); do not start over.
      If neither the branch nor a worktree exists (a crash between the claim and the first
@@ -249,7 +264,10 @@ Target:      <from manifest>
 Change:      <from manifest>
 Constraints: <from manifest>
 Ownership:   This worktree only. Do not edit files outside the listed targets.
-Attempt:     <the bucket's Redispatches + Fixes + Review-rounds, 0 on the first dispatch>
+Attempt:     <the monotonic sidecar sequence the coordinator opened for this dispatch (one
+             more than the highest Attempt already in this bucket's sidecar, or 1 on the
+             first dispatch). A block label only — it never resets, so a counter reset
+             cannot collide. The coordinator fills this same block with your report>
 Acceptance:  <numbered checks from manifest>
 
 Each acceptance check is a command and the result that counts as passing. Run every
@@ -450,10 +468,12 @@ setup problem (profile missing or without `## Suppressions`, base ref not fetche
 a finding: fix the setup or tell the user the check could not run; do not re-dispatch.
 
 **When 8a passes**, the impl is verified: set `Status: done` and (if not already)
-`Review: pending`, write the worker's report as an `Attempt <n>` block to the sidecar
-(`reviews/<slug>.md`, `<n>` = `Redispatches + Fixes + Review-rounds`), transition the
-ticket to In Review (step 2), and **unblock dependents** — they do not wait on the review
-(step 9's rebase rule covers any parent review-fix). Then continue at 8b.
+`Review: pending`, **fill this dispatch's open `Attempt <n>` block** in the sidecar
+(`reviews/<slug>.md`) — set `state: succeeded` and record the worker's `STATUS`/`PR`/`CHECKS`
+(the block was opened `dispatched` at claim time, step 9 / first dispatch; a bare failed or
+missing report instead sets `state: rejected`). Transition the ticket to In Review (step 2),
+and **unblock dependents** — they do not wait on the review (a later parent review-fix
+propagates to them via step 9). Then continue at 8b.
 
 ### 8b. Independent review (find-only)
 
@@ -484,27 +504,42 @@ the still-`open` prior findings into the reviewer spec so it can confirm them; a
 `open` finding the re-review no longer reports is marked `fixed` in the sidecar. "Unresolved"
 at the cap means a finding still `open` (neither `fixed` nor `disputed`).
 
-**Enforce find-only mechanically.** Before dispatching, record the impl HEAD SHA and the PR
-`headRefOid`. After the reviewer reports, confirm the branch HEAD is unchanged, `git status
---porcelain` is clean, and `headRefOid` is unchanged. A reviewer that touched code is a
-protocol breach: discard its run and say so.
+**Carry disputed findings into the re-review explicitly** so a re-raise cannot burn the round
+the dispute protects. Pass each `disputed` finding to the re-reviewer *by its existing ID,
+with the worker's dispute evidence*, and ask it to **CONFIRM** (the dispute is wrong — the
+defect is real) or **OVERTURN** (the dispute stands). A finding the reviewer re-raises that
+matches a `disputed` one keeps that original ID and stays `disputed` unless the reviewer
+CONFIRMs it with reasoning; it is **not** counted as a new blocking finding and does not open
+a new round. Only a CONFIRM flips it back to `open` blocking.
+
+**Enforce find-only mechanically, by comparison not by an absolute clean assertion.** Before
+dispatching, snapshot the branch HEAD SHA, the PR `headRefOid`, and the full `git status
+--porcelain` output. After the reviewer reports, take the same three again and require each to
+**equal** its snapshot. Comparing for equality (rather than asserting a clean tree) means a
+pre-existing untracked or dirty file that was already present does not false-flag an innocent
+reviewer — only a change the reviewer introduced fails the check. A reviewer that changed any
+of the three touched code: a protocol breach — discard its run and say so.
 
 ### 8c. Route findings
 
 - **No blocking findings** → set `Review: clean`. The bucket is settled. List any `nit`
   findings for the user (do not fix them unasked); they feed `/validate-manifest`'s lesson
   harvest.
-- **Blocking findings** → set `Review: fixing`, increment `Review-rounds`, and re-dispatch
-  the fix to the bucket's **impl** worker (step 9) with the finding IDs and text. The fix
-  worker fixes, re-runs the acceptance checks, re-runs the suppression check, and pushes;
-  then go back to 8b and re-review. At most **2** `Review-rounds`.
+- **Blocking findings** → set `Review: fixing` and re-dispatch the fix to the bucket's
+  **impl** worker via step 9 (the step-9 claim is the single place that increments
+  `Review-rounds` — do not increment it here) with the finding IDs and text. The fix worker
+  fixes, re-runs the acceptance checks, re-runs the suppression check, and pushes; then go
+  back to 8b and re-review. At most **2** `Review-rounds`.
 - **Dispute.** A fix worker MAY dispute a finding it judges a false positive via the
   `DISPUTED:` line of its report (step 6). Record each disputed finding `disputed` in the
   sidecar with its evidence; a disputed finding does not count as unresolved blocking, so one
   bad finding cannot burn both rounds. Surface disputes to the user.
 - **Cap reached** (`Review-rounds` would exceed 2) with a finding still `open` and blocking
   → set `Review: capped` and `Status: failed`, put the unresolved finding IDs in `Notes`,
-  and stop. Step 1 escalates a `failed` bucket to the user.
+  and stop. Step 1 escalates a `failed` bucket to the user. Flag its `done` dependents for
+  attention: they sit on code with an unresolved blocking finding, so surface them in the
+  step 10 report (with the parent and the finding IDs) so the user can decide on a rebase or a
+  hold.
 
 A review authorizes synthesis, not coordinator file edits. Route fixes back to the
 bucket's worker rather than editing the worktree yourself.
@@ -527,9 +562,12 @@ never more:
   no longer covers the changed code).
 
 Then write `Dispatch: pending` (Orca) or `Dispatch: —` (fallback) so the old, settled id is
-not mistaken for the new worker, and then `Status: dispatched`. A crash after this point is
-caught by the step 1 liveness check instead of starting a second worker over the first.
-Write the new `Dispatch:` id as soon as it is known.
+not mistaken for the new worker, and then `Status: dispatched`. **Open a fresh `Attempt <n>`
+block** in the sidecar (`state: dispatched`, `<n>` = highest + 1) and put that `<n>` in the
+task spec — so a worker that dies before reporting leaves a `dispatched` block, never a stale
+earlier success for resume to misread. A crash after this point is caught by the step 1
+liveness check instead of starting a second worker over the first. Write the new `Dispatch:`
+id as soon as it is known. (A reviewer re-dispatch does not open an Attempt block.)
 
 A review-finding fix and a validation fix both go to the bucket's **impl** worker (the
 `<bucket title>` task, `--agent claude`), not the reviewer. Its terminal was released at
@@ -539,9 +577,14 @@ State the change plainly — what changed and why — and append the step 6 prot
 (the worker's protocol block already tells it not to improvise past what it's given). The
 new worker gets a fresh `STATUS`/`PR`/`CHECKS` report, verified by step 8a again.
 When that verification passes for a validation fix, set `Status: done` and
-`Validated: pending`: the code changed, so the old verdict no longer stands. If the fixed
-bucket has `done` dependents, set their `Validated` to `pending` too and tell the user
-their branches need a rebase onto the fixed one; stack-tip validation of a child that
+`Validated: pending`: the code changed, so the old verdict no longer stands.
+
+**Propagate any code-changing parent fix to its dependents** — this applies to a **validation
+fix AND a review-finding fix**, because both change the parent's code and a child stacked on
+the old tip no longer sits on it. If the fixed bucket has `done` dependents, set their
+`Validated` to `pending` and tell the user those branches need a rebase onto the fixed one.
+(Leave each dependent's own `Review` as it is: the child's own diff has not changed until it
+is rebased, so its review still covers its own code.) Stack-tip validation of a child that
 lacks the parent's fix proves nothing.
 
 When the verification passes for a **review-finding fix** (`Review: fixing`), do not mark
@@ -551,8 +594,10 @@ still open).
 
 - **Orca backend**: always pass the manifest's own `--run <Run:>` (without it a new coordinator
   gets a new Run, and the wait loop and step 10 never see the worker). `worker-start`
-  creates the task from `--spec`, so no task id is needed:
-  `orca orchestration worker-start --run <runId> --spec "<change + protocol block>"
+  creates the task from the spec, so no task id is needed. Write the change + protocol block to
+  an absolute scratchpad file and pass it with `--spec-file`, never inline `--spec` (the
+  protocol block carries backticked shell that an inline double-quoted arg would execute):
+  `orca orchestration worker-start --run <runId> --spec-file <scratchpad spec file>
   --task-title "<bucket title>" --worktree <worktreeId>` plus either
   `--terminal <handle>` or `--agent claude --keep-open --model <m> --effort <e>`. Workers are started
   with `--keep-open` and released only after their report passes
