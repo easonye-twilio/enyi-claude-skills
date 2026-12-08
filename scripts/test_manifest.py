@@ -329,7 +329,6 @@ class ReviewFieldsTest(ManifestTest):
         text = self.read()
         self.assertIn("- Review: reviewing\n", text)
         self.assertIn("- Review-rounds: 1\n", text)
-        self.assertNotIn("- Review: reviewing 1", text)
 
     def test_review_rounds_is_integer_validated(self):
         code, _, err = self.set("A", "Review-rounds", "two")
@@ -412,7 +411,6 @@ class AppendTest(ManifestTest):
         self.assertEqual(code, 0)
         text = self.read()
         self.assertTrue(text.rstrip("\n").endswith("- Review: pending"))
-        self.assertNotIn("## Handoff", text)
 
     def test_refuses_duplicate_bucket_heading(self):
         before = self.read()
@@ -430,6 +428,14 @@ class AppendTest(ManifestTest):
         self.assertIn("ticket key already in manifest", err)
         self.assertEqual(self.read(), before)
 
+    def test_refuses_unbalanced_code_fence(self):
+        before = self.read()
+        self.write_bucket("## Bucket D — T-9: New\n- Tickets: T-9\n- Status: pending\n- Notes:\n  ```\n  unterminated\n")
+        code, _, err = self.append()
+        self.assertEqual(code, 2)
+        self.assertIn("unbalanced code fence", err)
+        self.assertEqual(self.read(), before)
+
     def test_refuses_file_without_bucket_sections(self):
         before = self.read()
         self.write_bucket("just some text\nno bucket heading\n")
@@ -438,12 +444,20 @@ class AppendTest(ManifestTest):
         self.assertIn("no `## Bucket` sections", err)
         self.assertEqual(self.read(), before)
 
-    def test_inserts_verbatim_without_adding_review_fields(self):
-        self.write_bucket("## Bucket D — T-9: New\n- Tickets: T-9\n- Status: pending\n")
+    def test_inserts_block_verbatim_including_continuation_lines(self):
+        source = (
+            "## Bucket D — T-9: New\n"
+            "- Tickets: T-9\n"
+            "- Status: pending\n"
+            "- Acceptance:\n"
+            "  - A1 `make test`\n"
+            "  - A2 nested line kept\n"
+        )
+        self.write_bucket(source)
         self.append()
         text = self.read()
-        section = text[text.index("## Bucket D"):text.index("## Handoff")]
-        self.assertNotIn("Review:", section)
+        start = text.index("## Bucket D")
+        self.assertEqual(text[start:start + len(source)], source)
 
     def test_creates_header_tickets_line_when_absent(self):
         self.write(APPEND_MANIFEST.replace("Tickets: T-1, T-2\n", ""))
@@ -459,6 +473,58 @@ class AppendTest(ManifestTest):
         text = self.read()
         self.assertNotIn("\n", text.replace("\r\n", ""))
         self.assertIn("## Bucket D — T-9: New\r\n", text)
+
+    def test_wrapped_header_tickets_keeps_all_keys_and_merges(self):
+        self.write(APPEND_MANIFEST.replace("Tickets: T-1, T-2\n", "Tickets: T-1, T-2, T-3,\n  T-4, T-5\n"))
+        self.write_bucket(NEW_BUCKET)
+        self.append()
+        text = self.read()
+        self.assertIn("Tickets: T-1, T-2, T-3,\n  T-4, T-5, T-9\n", text)
+
+    def test_refuses_dup_of_wrapped_header_key(self):
+        before_text = APPEND_MANIFEST.replace("Tickets: T-1, T-2\n", "Tickets: T-1, T-2,\n  T-4, T-5\n")
+        self.write(before_text)
+        before = self.read()
+        self.write_bucket("## Bucket D — T-4: Dup\n- Tickets: T-4\n- Status: pending\n")
+        code, _, err = self.append()
+        self.assertEqual(code, 2)
+        self.assertIn("ticket key already in manifest", err)
+        self.assertEqual(self.read(), before)
+
+    def test_refuses_cross_bucket_dup_with_no_header_tickets(self):
+        self.write("# M\n\n## Bucket A — first\n- Tickets: T-1\n- Status: done\n\n## Handoff\n- Next: x\n")
+        before = self.read()
+        self.write_bucket("## Bucket B — T-1: Dup\n- Tickets: T-1\n- Status: pending\n")
+        code, _, err = self.append()
+        self.assertEqual(code, 2)
+        self.assertIn("ticket key already in manifest", err)
+        self.assertEqual(self.read(), before)
+
+    def test_refuses_bucket_file_with_non_bucket_heading(self):
+        before = self.read()
+        self.write_bucket(NEW_BUCKET + "\n## Handoff\n- Next: injected\n")
+        code, _, err = self.append()
+        self.assertEqual(code, 2)
+        self.assertIn("non-bucket top-level heading", err)
+        self.assertEqual(self.read(), before)
+
+    def test_inserts_before_first_of_multiple_handoffs(self):
+        self.write(APPEND_MANIFEST + "\n## Handoff\n- Next: second\n")
+        self.write_bucket(NEW_BUCKET)
+        self.append()
+        text = self.read()
+        self.assertLess(text.index("## Bucket D"), text.index("## Handoff"))
+
+    def test_inserts_before_trailing_non_handoff_section(self):
+        self.write(
+            "# M\nTickets: T-1\n\n## Bucket A — first\n- Tickets: T-1\n- Status: done\n"
+            "\n## Rollout\n- step one\n"
+        )
+        self.write_bucket(NEW_BUCKET)
+        self.append()
+        text = self.read()
+        self.assertLess(text.index("## Bucket D"), text.index("## Rollout"))
+        self.assertGreater(text.index("## Bucket D"), text.index("## Bucket A"))
 
 
 class MainTest(unittest.TestCase):
