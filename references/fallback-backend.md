@@ -41,7 +41,12 @@ ready bucket:
 2. **Claim the bucket** before launching. Write `Worktree: <absolute path>` and
    `Dispatch: —` first (this clears any id or `pending` left from an earlier Orca run, or
    resume would treat the bucket as an Orca worker), and `Status: dispatched` last, so a
-   crash mid-claim leaves the bucket `pending`. Use `manifest.py set`, see step 1.
+   crash mid-claim leaves the bucket `pending`. Use `manifest.py set`, see step 1. Then
+   **open the `Attempt <n>` block** in the sidecar (`reviews/<slug>.md`) with
+   `state: dispatched`, `<n>` one more than the highest already there; put that `<n>` in the
+   task spec (step 6's `Attempt` line). Opening it at claim
+   time (not when the result arrives) means a crash after the claim is caught by the resume
+   check (step 1), which sees the `dispatched` block rather than a stale success.
 3. **Dispatch with `Agent`, no `isolation`,** and set `model` explicitly per bucket. Start
    the prompt with the worktree contract, then the step 6 task spec:
 
@@ -58,17 +63,59 @@ ready bucket:
                   the sandbox (TLS error): run them with the sandbox disabled. You have no
                   `ask` command and no Orca: where the spec says to ask, or to send
                   `worker_done`, instead stop and end your message with `STATUS: failed
-                  — needs decision: <question>`. Run the review as
-                  `/enyi-claude-skills:deepreview-branch origin/<pr-base> --worktree
-                  <absolute path>`: it does not inherit your `cd`. Tell any other
-                  sub-agent to run git as `git -C <absolute path>` for the same reason.\n\n
+                  — needs decision: <question>`. You do NOT review your own code — a separate
+                  find-only reviewer runs after you report. Tell any other sub-agent to run
+                  git as `git -C <absolute path>` (it does not inherit your `cd`).\n\n
                   <same task spec as step 6>")
    ```
 
 Launch an entire wave in one message so buckets run concurrently. As each result
-arrives, verify it (step 8), write `Status`, `PR`, and `Notes`, and transition its
-tickets to In Review (step 2). Then proceed to the next wave. Everything else — task
-spec, PR handling, review — is unchanged.
+arrives, verify the impl (step 8a). Then:
+- **Verify passes** → write `Status: done`, `Review: pending`, `PR`, and `Notes`, **fill this
+  dispatch's open `Attempt <n>` block** in the sidecar (`reviews/<slug>.md`) `state: succeeded`
+  with the `STATUS`/`PR`/`CHECKS`, transition its tickets to In Review (step 2), and unblock
+  dependents. Then run the independent review (below) before proceeding to the next wave.
+- **Verify fails, or the `Agent` ended `STATUS: failed`** → **fill the open block**
+  `state: rejected` (so resume does not read it as a success), then re-dispatch the fix via
+  step 9 (which opens a fresh block), or, if the cap is reached, write `Status: failed` with
+  the reason in `Notes`.
+
+Task spec and PR handling are otherwise unchanged.
+
+## Reviewer (steps 8b/8c, no Orca)
+
+The worker does not review its own code (step 6). After an impl is verified, review its PR
+find-only. **Snapshot** the branch HEAD SHA and the full `git status --porcelain` output
+before you start, and after the review require each to **equal** its snapshot (find-only
+enforcement by comparison — not an absolute clean-tree assertion, so a pre-existing untracked
+or dirty file does not false-flag an innocent reviewer). Set `Review: reviewing`, then use the
+first tier that works:
+
+1. **Local `codex` CLI** (cross-family). **Never interpolate the brief into a double-quoted
+   shell argument** — the brief and the profile's `## Review standards` text carry backticks
+   and quotes, and the profile is repo-controlled, so an inline arg is a command-injection
+   hole. Write the composed prompt to a scratchpad file and feed it on **stdin**:
+   ```
+   # build the prompt file (coordinator-side, Write tool): the contents of
+   #   ../../references/review-brief.md with <pr-base> substituted, followed by the bucket
+   #   profile's `## Review standards` section as literal text, or `none` if there is no such
+   #   section or no profile. No shell interpolation of that text anywhere.
+   cd <absolute worktree path> && codex exec -s read-only - < <prompt-file>
+   ```
+   Run this with `dangerouslyDisableSandbox` (the Claude Code sandbox blocks codex's own
+   network/auth). `<prompt-file>` is an absolute scratchpad path **outside the worktree**, so
+   it does not perturb the find-only snapshot and no fix worker's `git add -A` can commit it.
+2. **A fresh find-only `Agent`** running `/deepreview-branch` (same family, last resort).
+   Launch an `Agent` (not a coordinator call — that would pull the whole review transcript
+   into the coordinator's context) whose prompt is to run
+   `/enyi-claude-skills:deepreview-branch origin/<pr-base> --worktree <absolute path>` and
+   return only the `FINDINGS:` line. Map its `critical`/`high` → `blocking`, `medium` → `nit`.
+   (deepreview reads the profile's `## Review standards` itself; still tolerate its absence.)
+
+Parse the reviewer's findings into the sidecar in the `F<n> blocking|nit` grammar, then route
+(step 8c): no blocking → `Review: clean`; blocking → `Review: fixing` and re-dispatch the fix
+to the bucket's impl worker as a new `Agent` via step 9 (which increments `Review-rounds` — do
+not increment it here). Report which family reviewed.
 
 **Limits.** A bucket's `Agent` does not survive a coordinator restart and writes no
 `Dispatch:`, so a resumed run (step 1) treats it as not running and finds its work through
