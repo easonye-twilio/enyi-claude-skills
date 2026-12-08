@@ -284,50 +284,72 @@ An independent reviewer cold-reads the written manifest for semantic defects bef
 human gate. It has not seen your reasoning or the step-2 Explore outputs — give it the
 code, not your conclusion.
 
-**Dump the raw ticket text to a scratchpad file** (summary + description + acceptance
-criteria for every ticket, as fetched in step 1). The reviewer cannot call Jira, so
-without this it cannot check AC coverage.
+**Dump the raw ticket text** (summary + description + acceptance criteria for every
+ticket, as fetched in step 1) with the **Write tool** to an absolute path in the session
+scratchpad — pin it as `<scratchpad>/plancheck-<slug>-tickets.txt`, where `<scratchpad>`
+is the session scratchpad directory named in the environment. The reviewer cannot call
+Jira, so without this it cannot check AC coverage. Pass this absolute path to the reviewer
+as the ticket-text input below.
 
 **Tier 1 — local codex, cross-family.** From the repo root, run `codex exec -s read-only`
-with a prompt that references four absolute paths: the brief
+with a prompt that references these absolute paths: the brief
 (`<plugin-root>/references/plancheck-brief.md`, where `<plugin-root>` is two directories
 above this skill's base directory), the written manifest, the profile (or the literal
-`none`), and the ticket-text file; codex reads the repo as its working directory. Pass the
+`none`), and the ticket-text file — four inputs for a fresh run, plus the existing-buckets
+file as a **fifth input in append mode** (see `## Append mode` step 5.2). Codex reads the
+repo as its working directory. Pass the
 prompt on stdin (`codex exec -s read-only -` with the prompt piped in) so path length is
 never an issue. Run it with `dangerouslyDisableSandbox` (codex needs the SSH agent /
 network) and an **explicit long Bash timeout** (e.g. 600000 ms) — the default two minutes
 will kill a repo-wide cold read and trigger the fallback for no real reason.
 
-**Tier 2 — fallback, fresh opus subagent.** Codex failure = a nonzero exit, a timeout, or
-output with no `FINDINGS:` marker. Then dispatch a fresh `general-purpose` subagent on
-`model: opus` (review is the deliverable — CLAUDE.md's subagent-model rule), cold: give it
-only the brief, the manifest, the profile, and the ticket-text file (absolute paths), and
-repo read access — never your reasoning or the Explore outputs. Ask it to return the
-`FINDINGS:` block inline.
+**Detecting success.** A run succeeded only if codex's **final-message output** contains a
+line that **starts with `FINDINGS:`** (anchored — `^FINDINGS:`). Parse codex's final
+message only, never the whole transcript: the brief itself contains literal `FINDINGS:`
+lines inside fenced examples, so a codex run that echoes or transcribes the brief would
+make a FAILED run look successful if you grepped the transcript. `codex exec` prints its
+final message last; read that, not the streamed steps.
 
-**If both tiers fail** (neither produces a `FINDINGS:` marker), do not treat the absence
-of findings as a clean read — that is the clean-vs-failed confusion the `FINDINGS: none`
-case exists to prevent. Write the sidecar with `family: none — plan-check failed:
-<reason>` and no findings, and let step 6 report the failure plainly.
+**Tier 2 — fallback, fresh opus subagent.** Codex failure = a nonzero exit, a timeout, or
+a final message with no line matching `^FINDINGS:`. Then dispatch a fresh
+`general-purpose` subagent on `model: opus` (review is the deliverable — CLAUDE.md's
+subagent-model rule), cold: give it the same inputs as tier 1 — the brief, the manifest,
+the profile, and the ticket-text file (absolute paths), plus the existing-buckets file in
+append mode — and repo read access, never your reasoning or the Explore outputs. Ask it to
+return the `FINDINGS:` block as its final message, and apply
+the same `^FINDINGS:` final-message check to it.
+
+**If both tiers fail** (neither final message has a line matching `^FINDINGS:`), do not
+treat the absence of findings as a clean read — that is the clean-vs-failed confusion the
+`FINDINGS: none` case exists to prevent. Write the sidecar pass with `family: none —
+plan-check failed: <reason>` and no findings, and let step 6 report the failure plainly.
 
 **Record findings and fates in the sidecar** at
 `~/.claude/manifests/<repo-name>/plancheck/<slug>.md` with the **Write/Edit tool** (the
 Bash sandbox cannot write under `~/.claude/manifests`). Create the `plancheck/` subdir if
-absent. **Always write the header** (date, mode, family) — on a `FINDINGS: none` read and
+absent. The file holds one **pass heading** per plan-check run (the fresh run, then one
+per `--append` run), each carrying its own `date`, `mode`, and `family` — a later pass may
+use a different family. **Always write the pass heading** — on a `FINDINGS: none` read and
 on a both-tiers-fail too — so step 6 always has a sidecar path and a family to cite (the
-Outcome promises a sidecar every turn). Shape:
+Outcome promises a sidecar every turn). Findings nest under their pass heading as `### F<n>`.
+Shape:
 
 ```markdown
 # Plan-check: <slug>
-- date: <YYYY-MM-DD>
-- mode: fresh
-- family: codex | opus-subagent
 
-## F1 — blocking — <description>
+## Fresh pass <YYYY-MM-DD>
+- mode: fresh
+- family: codex | opus-subagent | none
+
+### F1 — blocking — <description>
 - evidence: <file:line | ticket quote | manifest quote>
 - fate: fixed | disputed
 - note: <what you changed, or why you dispute it>
 ```
+
+`mode:` is `fresh` for the original creating run and `append` for an `--append` pass.
+`family: none` records a both-tiers-fail pass (no findings under it). Findings are numbered
+fresh (`F1`, `F2`, …) **within each pass**.
 
 Then resolve every finding — none may stay fate-less:
 
@@ -450,13 +472,16 @@ already cover it.
    rules, and the step-5 field rules to the new tickets. Use the step-5 template, so each
    drafted bucket carries `Review: pending` and `Review-rounds: 0` — the insert is a pure
    copy and adds no fields.
-2. **Cold plan-check the new buckets** (step 5b), scoped to the drafts; also give the
-   reviewer the existing buckets' `Target`/`Change` lines so it can check new → existing
-   edges. Append its findings to the **same** `plancheck/<slug>.md` sidecar under a
-   per-pass heading (e.g. `## Append pass <date>`) and number findings fresh within it.
-   **Plan-check fixes edit the scratchpad draft, never the live manifest** — an unlocked
-   Write there would race the coordinator. A finding that implicates an *existing* bucket
-   cannot be fixed by `--append`; dispute it, or escalate as a re-plan.
+2. **Cold plan-check the new buckets** (step 5b), scoped to the drafts. Append mode passes
+   a **fifth input**: write the existing buckets' `Target`/`Change` lines with the Write
+   tool to `<scratchpad>/plancheck-<slug>-existing.txt` (same scratchpad convention as the
+   ticket-text file) and pass that absolute path to the reviewer as the fifth input, so it
+   can check new → existing edges. Append its findings to the **same**
+   `plancheck/<slug>.md` sidecar under a new `## Append pass <YYYY-MM-DD>` heading with
+   `mode: append` and its own `family:`, findings nested as `### F<n>` numbered fresh within
+   the pass. **Plan-check fixes edit the scratchpad draft, never the live manifest** — an
+   unlocked Write there would race the coordinator. A finding that implicates an *existing*
+   bucket cannot be fixed by `--append`; dispute it, or escalate as a re-plan.
 3. **Run the step-6 approval BEFORE the insert.** Fresh mode writes then asks, but an
    unapproved `pending` bucket in a live manifest could be dispatched by any resume. So
    append mode drafts → approves → *then* inserts. The approval ask ends the turn; the

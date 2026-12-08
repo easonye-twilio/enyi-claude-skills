@@ -47,9 +47,10 @@ repo, or a direct quote from the ticket text or the manifest.
 ## Severity
 
 - **blocking** — a defect a worker would build on and get wrong: a **missing** dependency
-  edge, an uncovered AC, a `Target` miss, a non-hermetic acceptance check, a refuted
-  architecture call. A **spurious** edge is also blocking when it changes a `PR base:`
-  (the stacked branch would sit on the wrong parent).
+  edge, an uncovered AC, a `Target` miss, a non-hermetic acceptance check, an acceptance
+  check that **cannot fail** (a `tests pass`-style no-op with no falsifiable expected
+  result), a refuted architecture call. A **spurious** edge is also blocking when it
+  changes a `PR base:` (the stacked branch would sit on the wrong parent).
 - **nit** — a real but minor issue that would not derail the build: imprecise wording, or
   a **spurious** edge that only costs a little parallelism (does not change a `PR base:`).
 
