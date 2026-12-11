@@ -13,6 +13,7 @@ Also included:
 - `handoff` — write a handoff of the current session plus a kickoff prompt for a fresh one; honors "omit X" / "focus on Y" direction, `--auto` launches the new session via the Orca CLI with the same model and effort
 - `standup` — daily standup digest from Jira, GitHub, Slack, git and calendar, written to the Obsidian daily note
 - `screenshot-changes` — capture UI screenshots that demonstrate the current branch's changes
+- `peer-feedback` — draft succinct, paste-ready peer feedback for a colleague by Twilio Magic values, from your own Slack interactions with them
 
 Validation profiles live in `profiles/<name>.md`, one per repo family. A profile lists
 the repos it covers, their hermetic checks, validation kinds, preflight, gotchas, evidence,
