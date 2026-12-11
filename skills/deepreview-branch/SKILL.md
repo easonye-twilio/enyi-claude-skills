@@ -9,10 +9,13 @@ Review all changes introduced by the current branch, or the branch in a given wo
 
 ## Step 1: Parse arguments
 
-Arguments: `[<base-branch>] [--worktree <path>]`. Flags and the positional may come in any order.
+Arguments: `[<base-branch>] [--worktree <path>] [--model <model>] [--effort <level>]`. Flags and the positional may come in any order.
 
 - **Base branch**: optional positional argument (e.g. `/deepreview-branch develop` or `/deepreview-branch origin/my-feature`). Store it as BASE_BRANCH. If omitted, see the default below.
 - **`--worktree <path>`** (or `--worktree=<path>`): optional. Review the branch checked out in that git worktree instead of the current directory. The next token is the path; a missing value is an error, so stop and tell the user. Store it as WORKTREE.
+
+- **`--model <model>`** (or `--model=<model>`): optional. One of `sonnet`, `opus`, `haiku`, `fable`. Store it as REVIEW_MODEL. A missing or unrecognized value is an error, so stop and tell the user. If omitted, leave REVIEW_MODEL unset: the reviewers inherit the parent session's model.
+- **`--effort <level>`** (or `--effort=<level>`): optional. One of `low`, `medium`, `high`, `xhigh`, `max`. Store it as REVIEW_EFFORT. A missing or unrecognized value is an error, so stop and tell the user. If omitted, leave REVIEW_EFFORT unset: the reviewers inherit the parent session's effort.
 
 Always single-quote WORKTREE and BASE_BRANCH when placing them in shell commands. Reject a value containing a quote or newline, and a BASE_BRANCH starting with `-`.
 
@@ -107,7 +110,8 @@ Use the Agent tool to spawn 3 independent bug-finders. Each will analyze the sam
 
 For each agent:
 - `subagent_type`: `general-purpose`
-- `model`: `opus` (the review reasoning is the deliverable)
+- `model`: REVIEW_MODEL if set; otherwise omit the parameter so the agent inherits the parent's model
+- `effort`: REVIEW_EFFORT if set; otherwise omit the parameter so the agent inherits the parent's effort
 - `description`: `Bug hunter pass [1/2/3]`
 - `prompt`: Use the bug-finder prompt below, with the diff, branch context, WORKTREE_INSTRUCTIONS, DIFF_MODE_INSTRUCTIONS and REVIEW_STANDARDS inserted
 
