@@ -1,7 +1,7 @@
 {
   "name": "enyi-claude-skills",
   "description": "Ticket-to-PR workflow: plan Jira tickets into a manifest, implement it across worktrees, and validate it against real resources using per-repo profiles. Includes a deep branch review skill and manifest-retro, which turns run friction into machinery fixes via a PR.",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "author": {
     "name": "Eason Ye",
     "email": "easonye@twilio.com"
