@@ -14,6 +14,7 @@ Also included:
 - `standup` — daily standup digest from Jira, GitHub, Slack, git and calendar, written to the Obsidian daily note
 - `screenshot-changes` — capture UI screenshots that demonstrate the current branch's changes
 - `peer-feedback` — draft succinct, paste-ready peer feedback for a colleague by Twilio Magic values, from your own Slack interactions with them
+- `self-eval` — draft your annual self-evaluation (what went well, areas of opportunity) by Twilio Magic values, from a year of GitHub, git, Jira, Slack and the enyi-wins channel
 
 Validation profiles live in `profiles/<name>.md`, one per repo family. A profile lists
 the repos it covers, their hermetic checks, validation kinds, preflight, gotchas, evidence,
@@ -26,7 +27,8 @@ Two more directories ship with the skills:
   and `check-suppressions.sh` (fails if a branch adds suppressions matching a profile's
   `## Suppressions` globs and patterns).
 - `references/` — detail a skill loads only when it needs it: the Orca and fallback
-  execution backends, and one-console UI routing.
+  execution backends, one-console UI routing, and the Twilio Magic values used by
+  `peer-feedback` and `self-eval`.
 
 Each profile's `## Suppressions` section lists `Globs:` and `Patterns:` (backtick-quoted
 tokens; patterns are extended regexes) and the worker rule copied into task specs.
